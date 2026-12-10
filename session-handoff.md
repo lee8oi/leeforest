@@ -45,6 +45,7 @@ The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling 
 - `session-handoff.md` created as the single handoff file
 - Retired and deleted: `handoff-state.md`, `task-1-handoff.md`, `task-2-handoff.md`, `task-3-handoff.md`, `docs/handoff-full.md`
 - `.gitignore` fix: removed `*-handoff.md` and `handoff-state.md` rules so `session-handoff.md` can be committed
+- **Committed locally as `a86d480` — NOT yet pushed.** Hold push/deploy until ready for further development & testing.
 
 ## Current Documentation Layout
 
@@ -128,7 +129,7 @@ Validation checks: required fields, empty/unique hostnames, port range, empty/un
 - session-handoff.md is the single handoff file going forward, and IS tracked in git
 
 ## Suggested Next Steps
-1. Commit VERSION + session-handoff.md + removal of docs/handoff-full.md
+1. Push pending commit `a86d480` when ready (hold until further development/testing)
 2. Plan Task 4 (automated backups) with the questions above
 3. Task 5 (static file server caching)
 4. Task 6 (deployment.sh prerequisites)
