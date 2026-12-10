@@ -2,7 +2,7 @@
 # /opt/leeforest/scripts/reload-gateway.sh
 #
 # Trigger a config reload on the gateway without restarting.
-# Usage: sudo /opt/leeforest/scripts/reload-gateway.sh
+# Usage: /opt/leeforest/scripts/reload-gateway.sh
 #
 # The gateway catches SIGHUP, reloads config.json, and spawns/stops child apps
 # as needed. Existing apps continue running uninterrupted.
@@ -30,7 +30,7 @@ PID=$(cat "$PID_FILE")
 # Verify process is alive
 if ! kill -0 "$PID" 2>/dev/null; then
     log "ERROR: Gateway not running (PID $PID appears dead)"
-    log "Try: sudo systemctl start leeforest"
+    log "Try: systemctl start leeforest (requires console/root access)"
     exit 1
 fi
 
@@ -43,10 +43,10 @@ sleep 0.5
 # Verify gateway survived the signal
 if ! kill -0 "$PID" 2>/dev/null; then
     log "ERROR: Gateway crashed after signal"
-    log "Check logs: sudo journalctl -u leeforest -n 20"
+    log "Check logs: journalctl -u leeforest -n 20"
     exit 1
 fi
 
 log "SUCCESS: Gateway reloaded config."
-log "Check child apps: sudo journalctl -u leeforest -n 5 --no-pager | grep 'Started app'"
+log "Check child apps: journalctl -u leeforest -n 5 --no-pager | grep 'Started app'"
 exit 0

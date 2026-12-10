@@ -169,8 +169,10 @@ Add a post-receive hook at /opt/git/leeforest.git/hooks/post-receive:
             fi
             echo "Build successful."
 
-            echo "Restarting service..."
-            sudo /usr/bin/systemctl restart leeforest
+            # Signal gateway to exit; systemd Restart=always revives it
+            # with the new binary. No sudo needed — same user.
+            echo "Signaling gateway to restart..."
+            kill -TERM "$(cat "$TARGET/leeforest.pid")"
             echo "Deployment complete."
         fi
     done
@@ -179,9 +181,9 @@ Make it executable:
 
     chmod +x /opt/git/leeforest.git/hooks/post-receive
 
-Add sudoers entry for passwordless service restart:
-
-    leeforest ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart leeforest
+No sudoers entry is needed. Deploys signal the gateway (same user) and
+systemd restarts it; the leeforest user reads logs via the
+`systemd-journal` group. The VPS has no sudo rules for this user at all.
 
 ### Branch Model
 

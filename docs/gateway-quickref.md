@@ -45,18 +45,20 @@
 
     /opt/leeforest/scripts/reload-gateway.sh
 
-**Full restart (use sparingly):**
+**Full restart (needs console/root; deploys restart automatically):**
 
-    sudo systemctl restart leeforest
+    kill -TERM "$(cat /opt/leeforest/leeforest.pid)"
+    # systemd Restart=always revives it; if it's down entirely:
+    # systemctl start leeforest (requires root/console)
 
 **Check logs:**
 
-    sudo journalctl -u leeforest -n 20 --no-pager
-    sudo journalctl -u leeforest -f                    # follow
+    journalctl -u leeforest -n 20 --no-pager
+    journalctl -u leeforest -f                    # follow
 
 **Check running child apps:**
 
-    sudo journalctl -u leeforest -n 20 --no-pager | grep "Started app"
+    journalctl -u leeforest -n 20 --no-pager | grep "Started app"
 
 **Edit config:**
 

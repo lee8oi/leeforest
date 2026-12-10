@@ -46,20 +46,27 @@ fi
 mkdir -p "$OPT_ROOT"/{www,certs,apps,scripts} "$GIT_ROOT"
 chown -R "$SERVICE_USER:$SERVICE_USER" "$OPT_ROOT" "$GIT_ROOT"
 
-# --- Sudoers (scoped, no broad grants) ------------------------------------
-# The post-receive hook needs to restart the gateway; operators need to
-# read recent logs. Nothing else is passwordless.
-SUDOERS_FILE="/etc/sudoers.d/leeforest"
-if [ ! -f "$SUDOERS_FILE" ]; then
-    cat > "$SUDOERS_FILE" <<'EOF'
-leeforest ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart leeforest
-leeforest ALL=(ALL) NOPASSWD: /usr/bin/journalctl -u leeforest -n 50 --no-pager
-EOF
-    chmod 0440 "$SUDOERS_FILE"
-    visudo -c -f "$SUDOERS_FILE"
-    echo "Installed $SUDOERS_FILE (scoped NOPASSWD rules only)"
+# --- Journal access (no sudo for log reading) ------------------------------
+# The leeforest user reads gateway logs via the systemd-journal group.
+if ! id -nG "$SERVICE_USER" | tr ' ' '\n' | grep -qx systemd-journal; then
+    usermod -aG systemd-journal "$SERVICE_USER"
+    echo "Added $SERVICE_USER to systemd-journal group (takes effect in new sessions)"
 else
-    echo "$SUDOERS_FILE exists; left untouched"
+    echo "$SERVICE_USER already in systemd-journal group"
+fi
+
+# --- No sudo for the gateway user --------------------------------------------
+# Runtime is fully user-space: deploys signal the gateway (same user) and
+# systemd Restart=always revives it; logs are read via systemd-journal.
+# Any sudoers rules for this user (including legacy ones from older setups)
+# are removed. Root is console/provisioning-only.
+if [ -f /etc/sudoers.d/leeforest ]; then
+    rm /etc/sudoers.d/leeforest
+    echo "Removed /etc/sudoers.d/leeforest (runtime needs no sudo)"
+fi
+if id -nG "$SERVICE_USER" | grep -qw sudo; then
+    deluser "$SERVICE_USER" sudo
+    echo "Removed $SERVICE_USER from sudo group"
 fi
 
 # --- Service file -----------------------------------------------------------

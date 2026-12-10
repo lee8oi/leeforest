@@ -140,9 +140,11 @@ binary, and restarts the service.
             fi
             echo "Build successful."
 
-            # Restart the service
-            echo "Restarting service..."
-            sudo /usr/bin/systemctl restart leeforest
+            # Signal the gateway to exit; systemd Restart=always brings
+            # it back with the new binary. No sudo needed — the hook and
+            # the gateway run as the same user.
+            echo "Signaling gateway to restart..."
+            kill -TERM "$(cat "$TARGET/leeforest.pid")"
             echo "Deployment complete."
         fi
     done
@@ -264,7 +266,7 @@ routes without one match the exact path or a deeper component.
 
 **Restart-required keys:** `listen_https`, `listen_http`, `cert_cache`,
 and `redirect_http` are read only at startup. Changing them requires a
-service restart (`sudo systemctl restart leeforest`); SIGHUP reload does
+service restart (see Root Access below); SIGHUP reload does
 not re-bind listeners or recreate the Autocert manager.
 
 **IMPORTANT:** `config.json` is in `.gitignore` and must NOT be committed. It exists only on the VPS. `config.json.example` serves as the reference template in the repo.
@@ -315,9 +317,9 @@ The service file in the repo (`deploy/leeforest.service`) and on the VPS (`/etc/
 
     # Edit the repo copy, then deploy
     scp deploy/leeforest.service leeforestvps:/tmp/leeforest.service.new
-    sudo mv /tmp/leeforest.service.new /etc/systemd/system/leeforest.service
-    sudo systemctl daemon-reload
-    sudo systemctl restart leeforest
+        sudo mv /tmp/leeforest.service.new /etc/systemd/system/leeforest.service
+        sudo systemctl daemon-reload
+        sudo systemctl restart leeforest
 
 ### Initial Server Setup
 
@@ -349,7 +351,7 @@ Located at `/opt/leeforest/scripts/reload-gateway.sh` (also tracked in repo at `
     # /opt/leeforest/scripts/reload-gateway.sh
     #
     # Trigger a config reload on the gateway without restarting.
-    # Usage: sudo /opt/leeforest/scripts/reload-gateway.sh
+    # Usage: /opt/leeforest/scripts/reload-gateway.sh
     #
     # The gateway catches SIGHUP, reloads config.json, and spawns/stops child apps
     # as needed. Existing apps continue running uninterrupted.
@@ -377,7 +379,7 @@ Located at `/opt/leeforest/scripts/reload-gateway.sh` (also tracked in repo at `
     # Verify process is alive
     if ! kill -0 "$PID" 2>/dev/null; then
         log "ERROR: Gateway not running (PID $PID appears dead)"
-        log "Try: sudo systemctl start leeforest"
+        log "Try: systemctl start leeforest (requires console/root access)"
         exit 1
     fi
 
@@ -390,41 +392,63 @@ Located at `/opt/leeforest/scripts/reload-gateway.sh` (also tracked in repo at `
     # Verify gateway survived the signal
     if ! kill -0 "$PID" 2>/dev/null; then
         log "ERROR: Gateway crashed after signal"
-        log "Check logs: sudo journalctl -u leeforest -n 20"
+        log "Check logs: journalctl -u leeforest -n 20"
         exit 1
     fi
 
     log "SUCCESS: Gateway reloaded config."
-    log "Check child apps: sudo journalctl -u leeforest -n 5 --no-pager | grep 'Started app'"
+    log "Check child apps: journalctl -u leeforest -n 5 --no-pager | grep 'Started app'"
     exit 0
 
 Runs as `leeforest` user, no sudo needed. Verifies gateway survived the signal. Reports next steps on failure.
 
-## Sudoers on the VPS
+## Root Access on the VPS (December 2026 redesign)
 
-The `leeforest` user has exactly two passwordless rules
-(`/etc/sudoers.d/leeforest`):
+**There is no sudo for the `leeforest` user.** The entire runtime —
+deploys, config reloads, log reading, child apps — operates entirely in
+user space:
 
-    leeforest ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart leeforest
-    leeforest ALL=(ALL) NOPASSWD: /usr/bin/journalctl -u leeforest -n 50 --no-pager
+- **Deploys:** the post-receive hook sends `kill -TERM` to the gateway
+  (same user, no privilege needed); the gateway shuts down gracefully
+  and systemd `Restart=always` brings it back with the new binary
+  within `RestartSec` (5s). Brief downtime on each deploy is accepted
+  (this is a development server).
+- **Config reloads:** SIGHUP via `reload-gateway.sh` — never needed
+  sudo.
+- **Logs:** the `leeforest` user is a member of the `systemd-journal`
+  group, so `journalctl -u leeforest` works without sudo.
+- **Ports 80/443:** bound via `CAP_NET_BIND_SERVICE` granted by
+  systemd at start time — not a root task.
 
-These allow the post-receive hook to restart the gateway and inspect
-recent logs. Anything else requires a password. Do NOT add a broad
-`(ALL : ALL) ALL` rule — the leeforest user runs internet-facing child
-apps and must not be a straight path to root.
+`/etc/sudoers.d/leeforest` was therefore deleted entirely.
+
+**What still requires root (rare, provisioning-level):**
+
+- `systemctl start leeforest` after a hard failure or reboot with the
+  service stopped
+- Service file changes (`/etc/systemd/system/leeforest.service`), then
+  `daemon-reload`
+- OS/package upgrades, firewall changes
+
+**Break-glass:** hosting provider console (Spark Hosting). If a second
+admin user with password-gated sudo is preferred later, add it then.
+
+**Edge case:** if the gateway is already down when a push happens, the
+hook replaces the binary but nothing restarts it — `kill` finds no PID.
+Requires root/console to `systemctl start`. Acceptable on a dev server.
 
 ## Logging
 
 All gateway and child app output goes to journald via systemd:
 
     # View recent gateway logs
-    sudo journalctl -u leeforest -n 20 --no-pager
+    journalctl -u leeforest -n 20 --no-pager
 
     # Follow logs in real-time
-    sudo journalctl -u leeforest -f
+    journalctl -u leeforest -f
 
     # Check which child apps are running
-    sudo journalctl -u leeforest -n 20 --no-pager | grep "Started app"
+    journalctl -u leeforest -n 20 --no-pager | grep "Started app"
 
 Child app stdout/stderr is piped through the gateway process and appears in the same journald stream. Log messages include:
 
@@ -443,8 +467,8 @@ Child app stdout/stderr is piped through the gateway process and appears in the 
 
 ### Gateway won't start
 
-    sudo systemctl status leeforest
-    sudo journalctl -u leeforest -n 30 --no-pager
+    systemctl status leeforest
+    journalctl -u leeforest -n 30 --no-pager
 
 Common causes:
 - Config validation failure (missing required fields)
@@ -454,7 +478,7 @@ Common causes:
 
 ### SIGHUP reload fails
 
-    sudo journalctl -u leeforest -n 10 --no-pager
+    journalctl -u leeforest -n 10 --no-pager
 
 Look for `Config reload failed:` message. Common causes:
 - `config.json` has invalid JSON
@@ -494,7 +518,7 @@ bind error), the gateway logs `Fatal: HTTP server error: ...` (or
 HTTPS) and exits non-zero. systemd `Restart=always` brings it back up
 within `RestartSec` (5s). Check:
 
-    sudo journalctl -u leeforest -n 50 --no-pager | grep "Fatal"
+    journalctl -u leeforest -n 50 --no-pager | grep "Fatal"
     ss -tlnp | grep -E ':80|:443'
 
 ### X-Forwarded-For chain
@@ -534,10 +558,10 @@ Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-s
 ### After gateway deployment
 
     # Service is running
-    sudo systemctl status leeforest
+    systemctl status leeforest
 
     # No errors in recent logs
-    sudo journalctl -u leeforest -n 20 --no-pager
+    journalctl -u leeforest -n 20 --no-pager
 
     # HTTPS responds
     curl -I https://leeforest.dev
@@ -548,13 +572,13 @@ Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-s
 ### After config reload
 
     # Reload succeeded
-    sudo journalctl -u leeforest -n 5 --no-pager
+    journalctl -u leeforest -n 5 --no-pager
 
     # Each site responds
     curl -I https://<subdomain>.leeforest.dev
 
     # Child apps are running
-    sudo journalctl -u leeforest -n 10 --no-pager | grep "Started app"
+    journalctl -u leeforest -n 10 --no-pager | grep "Started app"
 
 ### After child app deployment
 

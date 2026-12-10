@@ -71,7 +71,7 @@ No gateway restart required. Existing apps continue running.
 
 Check the gateway logs:
 
-    sudo journalctl -u leeforest -n 10 --no-pager
+    journalctl -u leeforest -n 10 --no-pager
 
 Look for:
 
@@ -113,7 +113,7 @@ The gateway will:
 
 Check the gateway logs:
 
-    sudo journalctl -u leeforest -n 10 --no-pager
+    journalctl -u leeforest -n 10 --no-pager
 
 Look for:
 
