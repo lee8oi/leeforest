@@ -51,9 +51,11 @@ See docs/local-build.md for local development and testing guidance.
     │       └── main.go          # Entry point
     ├── internal/
     │   ├── config/
-    │   │   └── config.go        # Config loading and validation
+    │   │   ├── config.go        # Config loading and validation
+    │   │   └── config_test.go   # Validation tests
     │   ├── router/
-    │   │   └── router.go        # Vhost + API path routing
+    │   │   ├── router.go        # Vhost + API path routing
+    │   │   └── router_test.go   # Routing tests
     │   └── server/
     │       └── server.go        # TLS, Autocert, child app spawning
     ├── www/                     # Static web root
@@ -61,14 +63,14 @@ See docs/local-build.md for local development and testing guidance.
     │   └── assets/
     ├── deploy/
     │   ├── leeforest.service    # systemd unit file
-    │   ├── deployment.sh        # Initial server setup script
     │   └── reload-gateway.sh    # SIGHUP reload script
     ├── docs/
-    │   ├── child-app.md        # Child app management guide
-    │   └── local-build.md      # Local build and testing guide
-    ├── gateway-structure.md    # Architecture reference
-    ├── gateway-operations.md   # Operations manual
-    ├── GATEWAY-QUICKREF.md     # Quick reference cheat sheet
+    │   ├── gateway-structure.md    # Architecture reference
+    │   ├── gateway-operations.md   # Operations manual
+    │   ├── gateway-quickref.md     # Quick reference cheat sheet
+    │   ├── child-app.md            # Child app management guide
+    │   └── local-build.md          # Local build and testing guide
+    ├── deployment.sh             # Initial server setup script
     ├── config.json.example     # Reference config (copy to config.json)
     ├── go.mod
     ├── go.sum
@@ -112,6 +114,11 @@ Config is validated on load and on SIGHUP reload. Validation checks:
 A failed reload leaves the previous config in effect — the gateway 
 continues running without interruption.
 
+Note: listen_https, listen_http, cert_cache, and redirect_http are only
+read at startup — changing them requires a service restart, not just a
+SIGHUP reload. API route paths match at a component boundary: a route
+/api/app matches /api/app/x but not /api/apple.
+
 ## Deployment
 
 ### VPS Setup
@@ -128,8 +135,8 @@ Install systemd service:
     sudo systemctl daemon-reload
     sudo systemctl enable leeforest
 
-For full initial server setup, see deploy/deployment.sh and 
-gateway-operations.md.
+For full initial server setup, see deployment.sh and 
+docs/gateway-operations.md.
 
 ### Push-to-Deploy
 
@@ -176,10 +183,14 @@ Add sudoers entry for passwordless service restart:
 
     leeforest ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart leeforest
 
-Add the VPS as a remote and push:
+### Branch Model
 
-    git remote add origin ssh://user@your-vps-ip/opt/git/leeforest.git
-    git push origin main
+Development happens on `dev`; `main` is the stable deploy branch:
+
+    git push vps dev        # backup dev to VPS (does NOT deploy)
+    git checkout main && git merge dev
+    git push vps main       # deploy to VPS
+    git push origin main    # update the GitHub mirror
 
 ### DNS Setup
 
@@ -257,9 +268,9 @@ pings every 20-30s are recommended for long-lived connections.
 
 | File | Description |
 |---|---|
-| gateway-structure.md | Architecture reference — codebase structure, module deep-dives, concurrency model |
-| gateway-operations.md | Operations manual — deployment, config, troubleshooting, recovery |
-| GATEWAY-QUICKREF.md | Quick reference cheat sheet for common commands |
+| docs/gateway-structure.md | Architecture reference — codebase structure, module deep-dives, concurrency model |
+| docs/gateway-operations.md | Operations manual — deployment, config, troubleshooting, recovery |
+| docs/gateway-quickref.md | Quick reference cheat sheet for common commands |
 | docs/child-app.md | Child app management guide — adding, removing, deploying apps |
 | docs/local-build.md | Local building, testing, and deployment instructions |
 

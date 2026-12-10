@@ -105,7 +105,7 @@ Remove the site entry from the sites array. Save and exit.
 The gateway will:
 
 - Reload config.json
-- Gracefully stop the removed child app
+- Gracefully stop the removed child app (SIGTERM first, SIGKILL after 5s if it doesn't exit)
 - Remove the subdomain from routing and TLS whitelist
 - Leave all other apps running
 

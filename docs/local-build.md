@@ -3,13 +3,22 @@
 ## Prerequisites
 
 - Go 1.26+ installed and on PATH
-- Git (with SSH keys configured for GitHub)
-- Optional: WSL on Windows (recommended for cross-compiling to Linux)
+- Git (with SSH keys configured for GitHub and the VPS)
 
 ## Clone the Repository
 
     git clone git@github.com:lee8oi/leeforest.git
     cd leeforest
+
+## Tests
+
+Run the unit tests before pushing any change:
+
+    make test   # or: go test ./...
+
+Covers config validation (all error cases) and router dispatch
+(subdomain proxying, API prefix stripping and boundary matching,
+static fallback, reload refreshing the cached file server).
 
 ## Build for Linux (Cross-Compile)
 
@@ -56,13 +65,16 @@ Notes for local testing:
 
 ## Deploy to VPS
 
-If the VPS IP is already set in the Makefile:
+Deployment is git push-to-deploy only (the old scp/rsync Make targets
+were removed):
 
-    make deploy          # Build, SCP binary, restart service
-    make deploy-www      # Rsync static files to VPS
-    make deploy-config   # SCP config.json to VPS, restart service
+    git push vps main     # deploys: checkout → build → restart
 
-Alternatively, just push to main and let the post-receive hook handle it:
+To develop on a branch first:
+
+    git push vps dev      # backs up dev on the VPS; does NOT deploy
+
+GitHub is a stable mirror only — push main there at milestones:
 
     git push origin main
 

@@ -1,6 +1,6 @@
 # Leeforest Gateway — Operations Manual
 
-> Practical guide for deploying, configuring, and operating the gateway. Companions file to GATEWAY-ARCHITECTURE.md.
+> Practical guide for deploying, configuring, and operating the gateway. Companion to gateway-structure.md; see also gateway-quickref.md.
 
 ## VPS Details
 
@@ -34,26 +34,30 @@
 
 ## Development Environment
 
-- WSL (Debian/Ubuntu) on Windows 11 Pro
-- WSL user: lee8oi, hostname: Hellatitude
-- Windows user: lee8o
-- Project path: `~/code/leeforest` (symlinked to `/mnt/c/Users/lee8o/Code/leeforest`)
+- Native Ubuntu (as of December 2026; previously WSL)
+- Project path: `~/code/leeforest`
 - Cross-compile: `GOOS=linux GOARCH=amd64 CGO_ENABLED=0`
-- Git config: `core.autocrlf input`, `safe.directory` for `/mnt/c` repos
 
 ## Git Repository Topology
 
-### Local Repository
+### Remotes and branches
 
-    Remote: origin
-      Fetch: git@github.com:lee8oi/leeforest.git
-      Push 1: git@github.com:lee8oi/leeforest.git
-      Push 2: ssh://leeforestvps/opt/git/leeforest.git
+    origin  git@github.com:lee8oi/leeforest.git   (stable mirror, both fetch/push)
+    vps     ssh://leeforestvps/opt/git/leeforest.git  (bare repo, push-to-deploy)
 
-A single `git push origin main` deploys to both GitHub (mirror) and VPS (deploy). This dual-push setup means code changes trigger the post-receive hook on the VPS automatically.
+- **`dev`** — development branch. Push to VPS for safekeeping: `git push vps dev`.
+  Pushing dev does NOT deploy (the post-receive hook only deploys `main`);
+  it serves as an offsite backup and history.
+- **`main`** — stable branch. `git push vps main` deploys to the VPS
+  (post-receive hook builds and restarts). `git push origin main` updates
+  the GitHub mirror at stable milestones.
 
-- Branch: `main`
-- `.gitattributes`: `* text=auto` (line ending normalization for WSL/Windows)
+Workflow: develop on `dev` → merge to `main` at a stable milestone →
+push `main` to both remotes.
+
+- `.gitattributes`: explicit `eol=lf` for Go, shell, Makefile, systemd,
+  JSON, markdown, and VERSION files (repo was renormalized to LF in
+  December 2026)
 - `.gitignore`: excludes `config.json`, `bin/`, editor files, OS files
 
 ### .gitignore (full content)
@@ -81,15 +85,28 @@ A single `git push origin main` deploys to both GitHub (mirror) and VPS (deploy)
 
     * text=auto
 
+    *.go text eol=lf
+    *.sh text eol=lf
+    Makefile text eol=lf
+    *.service text eol=lf
+    *.json text eol=lf
+    *.md text eol=lf
+    VERSION text eol=lf
+
+    *.png binary
+    *.jpg binary
+    *.ico binary
+
 ## Deployment Workflows
 
 ### Gateway Code Deployment
 
 Push to main triggers the post-receive hook:
 
-    git push origin main
+    git push vps main
 
-The hook checks out code, builds the binary, and restarts the service.
+The hook locks, checks out code, cleans stale tracked files, builds the
+binary, and restarts the service.
 
 **Post-receive hook** (at `/opt/git/leeforest.git/hooks/post-receive`):
 
@@ -97,11 +114,21 @@ The hook checks out code, builds the binary, and restarts the service.
     TARGET="/opt/leeforest"
     GIT_DIR="/opt/git/leeforest.git"
 
+    # Serialize concurrent pushes
+    exec 9>/opt/git/leeforest.git/.deploy.lock
+    flock 9
+
     while read oldrev newrev ref; do
         branch=$(echo "$ref" | sed 's|refs/heads/||')
         if [ "$branch" = "main" ]; then
             echo "Deploying main branch..."
             git --work-tree="$TARGET" --git-dir="$GIT_DIR" checkout -f main
+
+            # Remove files deleted from the repo (never touches live
+            # files: config.json, certs/, pid, apps/, built binary).
+            git --work-tree="$TARGET" --git-dir="$GIT_DIR" clean -fd \
+                -e config.json -e config.json.bak -e leeforest.pid \
+                -e leeforest -e certs/ -e apps/ -e scripts/ -e www-cdn/
 
             # Build the Go binary
             cd "$TARGET"
@@ -124,65 +151,19 @@ The hook checks out code, builds the binary, and restarts the service.
 
 ### Alternative: Make-based Deployment
 
-The Makefile provides manual deploy targets (alternative to git push):
-
-    APP_NAME := leeforest
-    BUILD_DIR := bin
-    REMOTE_USER := leeforest
-    REMOTE_HOST := 66.29.133.233
-    REMOTE_PATH := /opt/leeforest
-
-**Targets:**
+The old scp/rsync-based Make targets (`make deploy`, `deploy-www`,
+`deploy-config`) were **removed** in December 2026. They competed with
+the git push-to-deploy flow and had drifted behind it (hard-coded IP,
+rsync overwriting repo-managed `www/`). The Makefile now only provides
+local targets:
 
 - `make build` — Cross-compiles to `bin/leeforest`
+- `make test` — Runs `go test ./...`
 - `make run` — Builds and runs locally with `config.json`
 - `make clean` — Removes `bin/`
-- `make deploy` — Builds, SCPs binary to VPS, restarts service
-- `make deploy-www` — Rsyncs `www/` to VPS static root
-- `make deploy-config` — SCPs `config.json` to VPS, restarts service
 
-Full Makefile content:
-
-    .PHONY: build clean deploy run
-
-    APP_NAME := leeforest
-    BUILD_DIR := bin
-    REMOTE_USER := leeforest
-    REMOTE_HOST := 66.29.133.233
-    REMOTE_PATH := /opt/leeforest
-
-    build:
-        mkdir -p $(BUILD_DIR)
-        GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o $(BUILD_DIR)/$(APP_NAME) ./cmd/gateway
-
-    run: build
-        ./$(BUILD_DIR)/$(APP_NAME) -config config.json
-
-    clean:
-        rm -rf $(BUILD_DIR)
-
-    deploy: build
-        scp $(BUILD_DIR)/$(APP_NAME) $(REMOTE_USER)@$(REMOTE_HOST):/tmp/$(APP_NAME).new
-        ssh $(REMOTE_USER)@$(REMOTE_HOST) "sudo mv /tmp/$(APP_NAME).new $(REMOTE_PATH)/$(APP_NAME) && sudo systemctl restart leeforest"
-
-    # Sync static files
-    deploy-www:
-        rsync -avz --delete www/ $(REMOTE_USER)@$(REMOTE_HOST):$(REMOTE_PATH)/www/
-
-    # Sync config
-    deploy-config:
-        scp config.json $(REMOTE_USER)@$(REMOTE_HOST):/tmp/config.json
-        ssh $(REMOTE_USER)@$(REMOTE_HOST) "sudo mv /tmp/config.json $(REMOTE_PATH)/config.json && sudo systemctl restart leeforest"
-
-### Quick Reference: local-build.sh
-
-    # Build for Linux (cross-compile from WSL or Windows)
-    make build
-
-    # Set YOUR_VPS_IP in Makefile first, then:
-    make deploy
-    make deploy-www
-    make deploy-config
+Deploy with git only. `www/` static files deploy through the repo via
+push-to-deploy (the post-receive checkout updates them).
 
 ## Child App Deployment
 
@@ -275,6 +256,17 @@ Config lives at `/opt/leeforest/config.json` on the VPS. Example file (`config.j
 | `upstream_port` | int | Yes | Localhost port to proxy to |
 | `strip_prefix` | bool | No | If true, removes matched path prefix before forwarding |
 
+**Prefix matching semantics:** an API route matches at a component
+boundary. With `path: /api/app`, the route matches `/api/app`,
+`/api/app/x`, and `/api/app/` — but NOT `/api/apple`. Routes with a
+trailing slash (`/api/app/`) match everything under that directory;
+routes without one match the exact path or a deeper component.
+
+**Restart-required keys:** `listen_https`, `listen_http`, `cert_cache`,
+and `redirect_http` are read only at startup. Changing them requires a
+service restart (`sudo systemctl restart leeforest`); SIGHUP reload does
+not re-bind listeners or recreate the Autocert manager.
+
 **IMPORTANT:** `config.json` is in `.gitignore` and must NOT be committed. It exists only on the VPS. `config.json.example` serves as the reference template in the repo.
 
 ## Port Allocation Registry
@@ -327,24 +319,27 @@ The service file in the repo (`deploy/leeforest.service`) and on the VPS (`/etc/
     sudo systemctl daemon-reload
     sudo systemctl restart leeforest
 
-## Initial Server Setup
+### Initial Server Setup
 
-The `deployment.sh` script handles initial setup:
+The `deployment.sh` script (repo root) handles initial setup:
 
     # Create dedicated user
     sudo useradd -r -s /bin/false -d /opt/leeforest leeforest
 
     # Create directory structure
-    sudo mkdir -p /opt/leeforest/{www,certs,apps}
+    sudo mkdir -p /opt/leeforest/{www,certs,apps,scripts}
     sudo chown -R leeforest:leeforest /opt/leeforest
 
     # Install the service file
-    sudo cp leeforest.service /etc/systemd/system/
+    sudo cp deploy/leeforest.service /etc/systemd/system/
     sudo systemctl daemon-reload
     sudo systemctl enable leeforest
     sudo systemctl start leeforest
 
-Prerequisites not in the script: Go must be installed on the VPS (for post-receive hooks to compile), SSH key access configured, and git installed.
+Prerequisites not in the script: Go must be installed on the VPS (for
+post-receive hooks to compile), git installed, SSH key access
+configured, and the bare repos present at `/opt/git/` with hooks.
+See Task 6 in the roadmap for planned prerequisite checks.
 
 ## Reload Script
 
@@ -404,6 +399,19 @@ Located at `/opt/leeforest/scripts/reload-gateway.sh` (also tracked in repo at `
     exit 0
 
 Runs as `leeforest` user, no sudo needed. Verifies gateway survived the signal. Reports next steps on failure.
+
+## Sudoers on the VPS
+
+The `leeforest` user has exactly two passwordless rules
+(`/etc/sudoers.d/leeforest`):
+
+    leeforest ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart leeforest
+    leeforest ALL=(ALL) NOPASSWD: /usr/bin/journalctl -u leeforest -n 50 --no-pager
+
+These allow the post-receive hook to restart the gateway and inspect
+recent logs. Anything else requires a password. Do NOT add a broad
+`(ALL : ALL) ALL` rule — the leeforest user runs internet-facing child
+apps and must not be a straight path to root.
 
 ## Logging
 
@@ -479,6 +487,24 @@ Verify DNS A record points to 66.29.133.233. Autocert provisions on first HTTPS 
 
 The post-receive hook runs `go build` on the VPS. Ensure Go is installed on the VPS. Check hook output for build errors. Remember: `config.json` is in `.gitignore` so it won't be overwritten by checkout.
 
+### Listener died (HTTP or HTTPS error)
+
+If a listener fails mid-run (port stolen by another process, unexpected
+bind error), the gateway logs `Fatal: HTTP server error: ...` (or
+HTTPS) and exits non-zero. systemd `Restart=always` brings it back up
+within `RestartSec` (5s). Check:
+
+    sudo journalctl -u leeforest -n 50 --no-pager | grep "Fatal"
+    ss -tlnp | grep -E ':80|:443'
+
+### X-Forwarded-For chain
+
+The gateway relies on Go's stdlib `httputil.ReverseProxy`, which appends
+the immediate client IP to any incoming `X-Forwarded-For` chain and
+sanitizes other forwarded headers. Child apps should trust the LAST
+entry in the chain (the gateway's view of the client), not the whole
+header. Do not re-append manually.
+
 ### Child app crashes repeatedly
 
 Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-specific errors in journald output. The app's stderr is piped through the gateway and visible in `journalctl -u leeforest`.
@@ -498,10 +524,10 @@ Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-s
 2. Restore bare repos and hooks to `/opt/git/`
 3. Restore `config.json` to `/opt/leeforest/`
 4. Restore service file to `/etc/systemd/system/`
-5. Push to gateway repo to trigger build and deploy, or `make deploy`
-6. Reload config: `/opt/leeforest/scripts/reload-gateway.sh`
+5. Push main to the gateway repo to trigger build and deploy: `git push vps main`
+6. If restoring config without redeploying, reload config: `/opt/leeforest/scripts/reload-gateway.sh`
 
-**Note:** No automated backup strategy is currently in place. This is a known gap.
+**Note:** Automated backups are planned (Task 4 in session-handoff.md); currently backups must be taken manually. See the status app or `session-handoff.md` for the current plan.
 
 ## Verification Procedures
 

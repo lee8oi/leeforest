@@ -1,6 +1,6 @@
 # Leeforest Gateway — Quick Reference
 
-> One-page cheat sheet. For full details see GATEWAY-ARCHITECTURE.md and GATEWAY-OPERATIONS.md.
+> One-page cheat sheet. For full details see gateway-structure.md and gateway-operations.md.
 
 ## VPS Access
 
@@ -25,9 +25,21 @@
 
 ## Common Commands
 
-**Deploy gateway code:**
+**Deploy gateway code (stable):**
+
+    git push vps main
+
+**Backup dev branch (does NOT deploy):**
+
+    git push vps dev
+
+**Update GitHub mirror:**
 
     git push origin main
+
+**Merge dev into main at a milestone:**
+
+    git checkout main && git merge dev && git push vps main && git push origin main
 
 **Reload gateway config (no restart):**
 
@@ -66,12 +78,11 @@
 
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o leeforest ./cmd/gateway
 
-**Make targets:**
+**Make targets (local only — deployment is git push):**
 
     make build          # Cross-compile to bin/
-    make deploy         # Build + SCP + restart
-    make deploy-www     # Rsync static files
-    make deploy-config  # SCP config + restart
+    make test           # go test ./...
+    make run            # Run locally with config.json
 
 ## Port Allocations
 
@@ -94,8 +105,7 @@ Config entry template:
     {
       "hostname": "<subdomain>.leeforest.dev",
       "upstream_port": <PORT>,
-      "binary_path": "/opt/leeforest/apps/<appname>/<appname>",
-      "strip_prefix": false
+      "binary_path": "/opt/leeforest/apps/<appname>/<appname>"
     }
 
 ## Removing a Child App
@@ -123,6 +133,8 @@ Add to `api_routes` array in config:
 ## Key Warnings
 
 - `config.json` is NOT in git — do not commit it
-- Repo `leeforest.service` may not match VPS copy (ReadWritePaths discrepancy)
-- Gateway deploy requires full restart; child app deploy uses SIGHUP (zero-downtime)
+- Gateway deploy requires full restart (push to main); child app deploy uses SIGHUP (zero-downtime)
 - Autocert provisions certs on first HTTPS request to new subdomain (takes a few seconds)
+- listen_https / listen_http / cert_cache / redirect_http changes need a restart, not SIGHUP
+- API routes match at component boundaries: /api/app never matches /api/apple
+- Dev work goes on `dev` branch; only merged stable code is pushed to main

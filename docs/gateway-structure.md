@@ -1,6 +1,6 @@
 # Leeforest Gateway — Architecture Reference
 
-> Stable reference for developers and AI assistants working on the gateway codebase. Reviewed from source files as of handoff.
+> Stable reference for developers and AI assistants working on the gateway codebase. Reviewed from source files as of the December 2026 audit.
 
 ## System Overview
 
@@ -24,9 +24,11 @@ The Leeforest Gateway is a Go application providing TLS termination, reverse pro
 
     internal/
     ├── config/
-    │   └── config.go        # Config structs, Load(), validation
+    │   ├── config.go        # Config structs, Load(), validation
+    │   └── config_test.go  # Table-driven validation tests
     ├── router/
-    │   └── router.go        # Thread-safe reverse proxy router with hot-swap
+    │   ├── router.go        # Thread-safe reverse proxy router with hot-swap
+    │   └── router_test.go   # Dispatch, boundary, reload tests
     └── server/
         └── server.go        # HTTP/HTTPS listeners, Autocert, app supervision, SIGHUP
 
@@ -92,14 +94,15 @@ The Leeforest Gateway is a Go application providing TLS termination, reverse pro
     }
 
 - `New(cfg)` creates router, calls `build(cfg)`, registers `handle` on `/`
-- `build(cfg)` constructs proxy maps from config under mutex lock
-- `Reload(cfg)` calls `build(cfg)` — updates maps in-place, no pointer replacement (fixes Bug #6)
-- `newProxy(target)` creates `httputil.ReverseProxy` with custom Director that appends real client IP to `X-Forwarded-For`
+- `build(cfg)` constructs new proxy maps outside the lock, then swaps them in atomically; also (re)builds the cached `http.FileServer` for `staticRoot`
+- `Reload(cfg)` calls `build(cfg)` — updates maps in-place (fixes Bug #6)
+- `newProxy(target)` returns a plain `httputil.NewSingleHostReverseProxy`; Go's stdlib appends the client IP to `X-Forwarded-For` and sanitizes forwarded headers itself (a custom Director previously duplicated the IP)
 - `ServeHTTP` delegates to internal mux
 - `handle(w, req)` dispatches in order:
   1. Subdomain proxies — splits `req.Host` on `:` to get hostname, looks up in `sites` map
-  2. API path routes — iterates `apiRoutes`, matches by path prefix
-  3. Static file server — falls back to `http.FileServer` serving from `staticRoot`
+  2. API path routes — iterates `apiRoutes`, matches via `pathMatches` at a component boundary (`/api/app` matches `/api/app/x` but not `/api/apple`)
+  3. Static file server — the cached `fileServer` handler served from `staticRoot`
+- Invalid upstream targets are logged and skipped rather than silently dropped
 - Uses `sync.RWMutex`: RLock for request handling, Lock for build/reload
 
 **internal/server/server.go**
@@ -122,9 +125,9 @@ The Leeforest Gateway is a Go application providing TLS termination, reverse pro
 
 - Constants: `pidFilePath = "/opt/leeforest/leeforest.pid"`, `configPath = "/opt/leeforest/config.json"`
 - `hostPolicy(ctx, host)` — reads `s.cfg` under RLock on every TLS handshake, builds allowed-hosts set from domain, www.domain, and all site hostnames
-- `spawnApp(parentCtx, binary, wg)` — creates per-app cancellable context, stores `appInfo` in map, runs binary via `exec.CommandContext`, pipes stdout/stderr to gateway output, restarts on exit with exponential backoff (1s → 2s → 4s → ... max 30s), exits when context cancelled
-- `stopApp(binary)` — retrieves `appInfo`, calls `cancel()` to trigger graceful shutdown
-- `reconcileApps(ctx)` — snapshots running apps, iterates config sites to find new apps to start, iterates running apps to find removed apps to stop, sleeps 500ms for startup
+- `spawnApp(parentCtx, binary, wg)` — creates per-app cancellable context, stores `appInfo` in map, runs binary via `exec.CommandContext` with `Cmd.Cancel` sending SIGTERM first (5s `WaitDelay` before SIGKILL), pipes stdout/stderr to gateway output, restarts on exit with exponential backoff (1s → 2s → 4s → ... max 30s), exits when context cancelled
+- `stopApp(binary)` — retrieves `appInfo`, calls `cancel()` to trigger SIGTERM-first graceful shutdown
+- `reconcileApps(ctx)` — snapshots running apps and config sites under lock, starts new apps (deduplicated by binary path), stops removed apps, sleeps 500ms for startup
 - `reload()` — loads fresh config from disk, updates `s.cfg` under mutex, calls `s.router.Reload(cfg)`, calls `s.reconcileApps(ctx)` using existing `appCtx`, logs active sites
 - `writePIDFile()` — writes current PID to pidFilePath (0644 permissions)
 - `Start()` — full lifecycle:
@@ -134,9 +137,9 @@ The Leeforest Gateway is a Go application providing TLS termination, reverse pro
   4. Create long-lived `appCtx`/`appCancel`
   5. Configure HTTPS server (ReadTimeout 5s, WriteTimeout 10s, IdleTimeout 120s)
   6. Configure HTTP server (redirect to HTTPS or ACME-only)
-  7. Spawn initial child apps with WaitGroup
-  8. Signal handling loop: SIGHUP → reload, SIGINT/SIGTERM → shutdown
-  9. On shutdown: cancel appCtx, wait for WaitGroup, shut down HTTP servers with 30s timeout
+  7. Spawn initial child apps with WaitGroup (deduplicated by binary path)
+  8. Event loop selects on signals AND listener errors: SIGHUP → reload, SIGINT/SIGTERM → shutdown, listener failure → Fatal exit so systemd restarts
+  9. On shutdown: `shutdown()` cancels appCtx, waits for WaitGroup, shuts down HTTP servers with 30s timeout
 
 ## Request Lifecycle
 
@@ -147,7 +150,7 @@ The Leeforest Gateway is a Go application providing TLS termination, reverse pro
 5. HTTP request routed to `Router.ServeHTTP` → `mux.ServeHTTP` → `handle()`
 6. `handle()` splits Host header to get hostname
 7. If hostname matches a `sites` entry → reverse proxy to `127.0.0.1:<port>`
-8. If no subdomain match, check `apiRoutes` by path prefix → reverse proxy if matched
+8. If no subdomain match, check `apiRoutes` by path prefix (component-boundary match) → reverse proxy if matched
 9. If no match → serve static files from `staticRoot`
 
 For HTTP (port 80):
@@ -188,7 +191,8 @@ For HTTP (port 80):
 
 **Graceful Stop:**
 - `stopApp(binary)` retrieves `appInfo`, calls `info.cancel()`
-- Context cancellation propagates to `exec.CommandContext` (kills process)
+- Context cancellation triggers `Cmd.Cancel` → SIGTERM sent to the child process
+- If the app doesn't exit within `WaitDelay` (5s), Go escalates to SIGKILL and forcibly closes pipes
 - `spawnApp`'s `cmd.Wait()` returns, `appCtx.Err() != nil` detected
 - `appInfo` removed from `s.apps` map, WaitGroup decremented
 
@@ -285,9 +289,9 @@ For HTTP (port 80):
 
 4. **Dynamic host policy as function** — Reads config on every TLS handshake rather than static list, allowing subdomain additions/removals to take effect without server restart.
 
-5. **SIGHUP loop in signal handler** — The `for` loop around `<-shutdownChan` allows multiple SIGHUP reloads without restart. SIGINT/SIGTERM break out via `goto shutdown`.
+5. **Signal + listener-error event loop** — `Start()` selects on the signal channel and a listener-error channel; SIGHUP triggers reload, SIGINT/SIGTERM shut down, and a listener death logs `Fatal:` and exits non-zero so systemd `Restart=always` recovers the service. Multiple SIGHUP reloads happen without restart.
 
-6. **Static file server created per-request** — In `handle()`, the static file server is instantiated on every request rather than cached. This is a minor inefficiency but ensures `staticRoot` changes take effect after reload.
+6. **Cached static file server** — The `http.FileServer` for `staticRoot` is built once in `build()` and reused across requests; reload rebuilds it if `staticRoot` changes. This avoids a per-request allocation and a former data race on `staticRoot`.
 
 7. **Binary path as app key** — Apps are keyed by `binary_path` in the `apps` map, not by hostname. This means two hostnames pointing to the same binary share a single app instance.
 
@@ -309,6 +313,12 @@ For HTTP (port 80):
 
 8. **WSL git ownership** — Git rejected `/mnt/c` repos from WSL due to dubious ownership. Fixed with `git config --global --add safe.directory`.
 
-9. **Line ending normalization** — Files showed as modified between Windows and WSL. Fixed with `.gitattributes` (`* text=auto`) and `git config --global core.autocrlf input`.
+9. **Line ending normalization** — Files showed as modified between Windows and WSL. Fixed with `.gitattributes` (`* text=auto`) and `git config --global core.autocrlf input`. In December 2026 the repo was fully renormalized to LF with explicit `eol=lf` rules; the dev machine is native Ubuntu, so CRLF issues no longer apply.
+
+11. **Listener errors silently ignored** — The signal loop never read the listener error channel; a dead listener left the gateway half-running. Fixed by selecting on the error channel and exiting non-zero (systemd restarts).
+
+12. **X-Forwarded-For duplication** — The custom Director appended the client IP that Go's `ReverseProxy` also appends, producing `client, client` chains. Fixed by removing the custom Director and relying on stdlib behavior.
+
+13. **SIGKILL-only child shutdown** — `exec.CommandContext` killed children immediately on reload/shutdown. Fixed with `Cmd.Cancel` (SIGTERM) and a 5s `WaitDelay` before escalation.
 
 10. **Multiple git push URLs** — Origin had mixed HTTPS and SSH URLs causing password prompts. Fixed by clearing and re-adding as SSH-only.
