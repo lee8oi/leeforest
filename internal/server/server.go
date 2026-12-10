@@ -57,7 +57,7 @@ func (s *Server) hostPolicy(ctx context.Context, host string) error {
 	defer s.mu.RUnlock()
 
 	allowed := map[string]bool{
-		s.cfg.Domain:         true,
+		s.cfg.Domain:          true,
 		"www." + s.cfg.Domain: true,
 	}
 	for _, site := range s.cfg.Sites {
@@ -110,6 +110,15 @@ func (s *Server) spawnApp(parentCtx context.Context, binary string, wg *sync.Wai
 
 		cmd := exec.CommandContext(appCtx, binary)
 
+		// Terminate gracefully with SIGTERM on context cancellation,
+		// escalating to SIGKILL after gracePeriod if the app ignores it.
+		gracePeriod := 5 * time.Second
+		cmd.Cancel = func() error {
+			log.Printf("Terminating app %s (PID %d)...", binary, cmd.Process.Pid)
+			return cmd.Process.Signal(syscall.SIGTERM)
+		}
+		cmd.WaitDelay = gracePeriod
+
 		stdoutPipe, err := cmd.StdoutPipe()
 		if err != nil {
 			log.Printf("Failed to create stdout pipe for %s: %v", binary, err)
@@ -136,7 +145,9 @@ func (s *Server) spawnApp(parentCtx context.Context, binary string, wg *sync.Wai
 			continue
 		}
 
+		s.mu.Lock()
 		info.pid = cmd.Process.Pid
+		s.mu.Unlock()
 		log.Printf("Started app: %s (PID %d)", binary, cmd.Process.Pid)
 
 		err = cmd.Wait()
@@ -168,7 +179,10 @@ func (s *Server) stopApp(binary string) error {
 		return fmt.Errorf("app not found: %s", binary)
 	}
 
-	log.Printf("Stopping app: %s (PID %d)", binary, info.pid)
+	s.mu.Lock()
+	pid := info.pid
+	s.mu.Unlock()
+	log.Printf("Stopping app: %s (PID %d)", binary, pid)
 	info.cancel()
 	return nil
 }
@@ -180,11 +194,13 @@ func (s *Server) reconcileApps(ctx context.Context) error {
 	for binary := range s.apps {
 		runningApps[binary] = true
 	}
+	sites := make([]config.Site, len(s.cfg.Sites))
+	copy(sites, s.cfg.Sites)
 	s.mu.RUnlock()
 
 	requiredApps := make(map[string]bool)
 
-	for _, site := range s.cfg.Sites {
+	for _, site := range sites {
 		if site.BinaryPath == "" {
 			continue
 		}
@@ -324,10 +340,12 @@ func (s *Server) Start() error {
 		WriteTimeout: 5 * time.Second,
 	}
 
-	// Spawn initial child apps
+	// Spawn initial child apps (deduplicated by binary path)
 	var initialWg sync.WaitGroup
+	spawned := make(map[string]bool)
 	for _, site := range s.cfg.Sites {
-		if site.BinaryPath != "" {
+		if site.BinaryPath != "" && !spawned[site.BinaryPath] {
+			spawned[site.BinaryPath] = true
 			initialWg.Add(1)
 			go s.spawnApp(appCtx, site.BinaryPath, &initialWg)
 		}
@@ -358,25 +376,40 @@ func (s *Server) Start() error {
 		}
 	}()
 
-	// Wait for signals in a loop for SIGHUP
+	// Wait for signals or fatal listener errors in a loop for SIGHUP
 	for {
-		sig := <-shutdownChan
-		switch sig {
-		case syscall.SIGHUP:
-			log.Println("Received SIGHUP, reloading config...")
-			if err := s.reload(); err != nil {
-				log.Printf("Config reload failed: %v", err)
+		select {
+		case sig := <-shutdownChan:
+			switch sig {
+			case syscall.SIGHUP:
+				log.Println("Received SIGHUP, reloading config...")
+				if err := s.reload(); err != nil {
+					log.Printf("Config reload failed: %v", err)
+				}
+			case syscall.SIGINT, syscall.SIGTERM:
+				log.Printf("Received signal %v, shutting down...", sig)
+				goto shutdown
 			}
-		case syscall.SIGINT, syscall.SIGTERM:
-			log.Printf("Received signal %v, shutting down...", sig)
+		case err := <-errChan:
+			// A listener died (port stolen, bind failure, etc.).
+			// Exit so systemd Restart=always recovers the gateway.
+			log.Printf("Fatal: %v", err)
 			goto shutdown
 		}
 	}
 
 shutdown:
+	if shutdownErr := s.shutdown(&initialWg, httpServer, httpsServer); shutdownErr != nil {
+		return shutdownErr
+	}
+	return nil
+}
+
+// shutdown stops child apps and both HTTP listeners gracefully.
+func (s *Server) shutdown(wg *sync.WaitGroup, httpServer, httpsServer *http.Server) error {
 	// Cancel child apps
 	s.appCancel()
-	initialWg.Wait()
+	wg.Wait()
 	log.Println("All child apps stopped.")
 
 	// Shut down HTTP servers with timeout
