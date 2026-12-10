@@ -16,6 +16,3 @@ config.json
 # OS files
 .DS_Store
 Thumbs.db
-task-1-handoff.md
-*-handoff.md
-handoff-state.md
