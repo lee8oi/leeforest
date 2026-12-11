@@ -148,19 +148,29 @@ For apps deployed via bare git repos, use this post-receive hook. Replace APP_NA
             mkdir -p "$TARGET"
             git --work-tree="$TARGET" --git-dir="$GIT_DIR" checkout -f main
 
-            cd "$TARGET"
-            echo "Building binary..."
-            go build -o "$APP_NAME" .
-            if [ $? -ne 0 ]; then
-                echo "Build failed!"
-                exit 1
-            fi
-            echo "Build successful."
-
-            kill -SIGHUP "$(cat /opt/leeforest/leeforest.pid)"
-            echo "Gateway signaled to reload."
+        cd "$TARGET" || exit 1
+        echo "Building binary..."
+        if ! go build -o "$APP_NAME" .; then
+            echo "Build failed!"
+            exit 1
         fi
+        echo "Build successful."
+
+        # SIGHUP reloads the gateway config so it picks up the new
+        # child binary - no sudo needed, same user.
+        if [ -f /opt/leeforest/leeforest.pid ]; then
+            kill -SIGHUP "$(cat /opt/leeforest/leeforest.pid)" \
+                && echo "Gateway signaled to reload." \
+                || echo "WARNING: SIGHUP failed - run /opt/leeforest/scripts/reload-gateway.sh"
+        else
+            echo "WARNING: no gateway PID file - gateway not running."
+        fi
+        echo "Deployment complete."
+    fi
     done
+
+A concrete copy for the status app is tracked at `deploy/status-post-receive.hook`
+(installed at `/opt/git/status.git/hooks/post-receive`).
 
 ## Notes
 

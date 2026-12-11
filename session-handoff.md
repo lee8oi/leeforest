@@ -106,12 +106,17 @@ The insight: the hook doesn't need to restart the service — only to make the g
 - Deploy hardened `deploy/leeforest.service` (already on main, in the VPS worktree via checkout), `daemon-reload`, restart, verify gateway + child apps still work under SystemCallFilter (watch for Go runtime/ptrace issues; loosen filter if needed)
 - Remove remaining VPS strays: `config.json.bak`, root-owned `config.json.backup-20260821-*` (note: both are now PROTECTED from deploy clean via info/exclude `/config.json*`, so they persist until manually removed with console root)
 - Consider aligning leeforest user shell (/bin/bash vs /bin/false; bash needed for interactive SSH admin, so probably keep bash and accept it)
+- Old hook backups on the VPS (`post-receive.bak-pre-flock`, `post-receive.bak-pre-sighup` in hooks/ dirs) — harmless, covered by backups; can delete whenever at console or leave
 
-### Task 4: Automated Backups (still open)
-- config.json, bare repos with hooks, patched service file exist only on VPS
-- No backup strategy currently in place; VPS failure would lose live config and VPS-only modifications
-- Need to decide: what to back up, where to store, how to trigger (cron/systemd timer), retention
-- The stray config backups on the VPS confirm the need
+### Task 4: Automated Backups — ✅ DONE (verified 2026-12-11)
+- VPS side: `backup-snapshot.sh` (repo copy `deploy/backup-snapshot.sh`) installed at `/opt/leeforest/scripts/`, runs daily 04:00 UTC via leeforest user crontab (no sudo). Stages config.json (+ strays), service file, certs, and all bare repos WITH hooks and info/exclude into timestamped tarballs at `~/backups/`, 7-day retention, log at `~/backups/backup.log`. Verified live: valid JSON config, service file identical to live, all hooks present; ~372 KB per snapshot.
+- Dev side: `scripts/pull-backups.sh` pulls the newest snapshot to `~/code/leeforest/backups/` (90-day local retention). Verified end-to-end (snapshot → pull → extract → validate). Run weekly by hand or wire into a local timer if desired.
+- Deliberately excluded: VPS-only www/ sites (kept elsewhere), binaries, static tree, caches (all reproducible from repo + config + certs).
+- Side discoveries while verifying snapshot contents:
+    - Stray 71 MB `go1.23.4.linux-amd64.tar.gz` sitting in `/opt/git/leeforest.git/` root since Dec 2024 (zero git refs; Go 1.26.6 installed separately) — DELETED. Snapshot size dropped from 71 MB to 372 KB.
+    - `status.git` post-receive hook still contained `sudo systemctl restart` (dead in the zero-sudo world — would fail silently on next status app deploy). REPLACED with guarded SIGHUP version (repo copy `deploy/status-post-receive.hook`), backup at `post-receive.bak-pre-sighup`. Verified by simulating a push: checkout → build → SIGHUP → "Config reloaded. Active sites:" → status subdomain 200.
+    - `relixa.git` has no hooks at all — fine (deployed differently); noted for completeness.
+- Remaining related polish: none blocking; consider a systemd user timer on the dev machine for the weekly pull if hand-running gets tedious.
 
 ### Future (parked)
 - Per-child-app users to isolate apps from the gateway identity (needs a privileged broker at spawn time; revisit only if the app portfolio grows)
@@ -177,5 +182,5 @@ Validation checks: required fields, empty/unique hostnames, port range, empty/un
 2. ~~Merge dev → main, deploy audited gateway~~ ✅ done — new zero-sudo deploy pipeline proven end-to-end
 3. ~~GitHub mirror refresh~~ ✅ done (main pushed to origin; dev backed up on VPS bare repo)
 4. ~~R5: full post-receive hook~~ ✅ done & verified (2026-12-11) — flock + clean via info/exclude protection list; reload script synced
-5. R6-deploy: hardened service file via console (SystemCallFilter verification), VPS strays cleanup
-6. Plan Task 4 (automated backups)
+5. ~~Task 4: automated backups~~ ✅ done & verified (2026-12-11) — daily VPS snapshots + dev-machine pull; also fixed status hook sudo leftover
+6. R6-deploy: hardened service file via console (SystemCallFilter verification), VPS strays cleanup

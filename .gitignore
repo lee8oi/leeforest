@@ -16,3 +16,6 @@ config.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Pulled backup snapshots (contain live config - never commit)
+backups/

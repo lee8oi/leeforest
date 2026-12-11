@@ -582,6 +582,36 @@ Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-s
 
 ## Backup and Recovery
 
+Automated backups are in place (December 2026, Task 4):
+
+**VPS side** — user crontab (no sudo), daily at 04:00 UTC:
+
+    0 4 * * * /opt/leeforest/scripts/backup-snapshot.sh >> $HOME/backups/backup.log 2>&1
+
+`backup-snapshot.sh` (repo copy at `deploy/backup-snapshot.sh`) stages and
+tarballs, atomically:
+
+- `config.json` (+ any stray config backups)
+- `/etc/systemd/system/leeforest.service` (world-readable; captures drift)
+- `/opt/leeforest/certs/` (Autocert cache)
+- all of `/opt/git/*.git` — bare repos WITH hooks and `info/exclude`
+
+Snapshots land in `~/backups/leeforest-backup-YYYYMMDD-HHMMSS.tar.gz`
+(~370 KB each); ones older than 7 days are pruned. Output appends to
+`~/backups/backup.log`.
+
+**Dev machine side** — weekly pull of the newest snapshot:
+
+    scripts/pull-backups.sh
+
+Copies the newest VPS snapshot to `~/code/leeforest/backups/` (90-day
+local retention). Run it by hand, or via a local cron/systemd user
+timer on the dev machine.
+
+**Deliberately NOT backed up:** VPS-only www/ sites (kept elsewhere),
+binaries, the static tree, caches — all reproducible from repo +
+config + certs.
+
 ### What to back up
 
 - `/opt/leeforest/config.json` — not in git, unique to VPS
@@ -592,13 +622,19 @@ Gateway uses exponential backoff (1s → 2s → 4s → ... max 30s). Check app-s
 ### Recovery procedure
 
 1. Re-run `deployment.sh` to recreate user and directories
-2. Restore bare repos and hooks to `/opt/git/`
-3. Restore `config.json` to `/opt/leeforest/`
-4. Restore service file to `/etc/systemd/system/`
-5. Push main to the gateway repo to trigger build and deploy: `git push vps main`
-6. If restoring config without redeploying, reload config: `/opt/leeforest/scripts/reload-gateway.sh`
+2. Restore bare repos and hooks to `/opt/git/` (from the latest backup
+   snapshot: `git/` holds the full bare repos with hooks and info/exclude)
+3. Restore `config.json` to `/opt/leeforest/` (from snapshot `config/`)
+4. Restore service file to `/etc/systemd/system/` (from snapshot `systemd/`;
+   root/console needed for this step)
+5. Restore `certs/` from the snapshot to skip ACME re-provisioning
+6. Push main to the gateway repo to trigger build and deploy: `git push vps main`
+7. If restoring config without redeploying, reload config: `/opt/leeforest/scripts/reload-gateway.sh`
 
-**Note:** Automated backups are planned (Task 4 in session-handoff.md); currently backups must be taken manually. See the status app or `session-handoff.md` for the current plan.
+Snapshots are self-describing: `tar -tzf leeforest-backup-*.tar.gz`
+lists `config/`, `systemd/`, `certs/`, and `git/` at the top level.
+**Note:** on the dev machine, `scripts/pull-backups.sh` retrieves the
+newest snapshot into `~/code/leeforest/backups/`.
 
 ## Verification Procedures
 
