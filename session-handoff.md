@@ -4,14 +4,32 @@
 
 ## Versioning Convention
 
-- A plain `VERSION` file at repo root tracks the current development version (currently **1.0.2**)
-- Increment development bumps after each completed task: 1.0.2 → 1.0.3 → 1.0.4...
+- A plain `VERSION` file at repo root tracks the current development version (currently **1.0.3**)
+- Increment development bumps after each completed task: 1.0.3 → 1.0.4 → 1.0.5...
 - Occasionally tag stable releases via git tags: 1.0.0, 1.1.0, 1.2.0...
 - Bump strategy: patch increment for maintenance tasks, minor bump when adding notable features
+- Optional: consider tagging 1.1.0 next session — the audit + zero-sudo redesign is a minor-worthy stable point
 
 ## Project Overview
 
-The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling TLS termination, reverse proxying, and child app supervision for the leeforest.dev domain. Project was originally documented via a full handoff document (then task-driven maintenance Tasks 1–3, README update), followed by a full code+deployment audit and remediation (December 2026 session). Dev environment is native Ubuntu; the repo is fully LF-normalized, so CRLF issues are resolved.
+The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling TLS termination, reverse proxying, and child app supervision for the leeforest.dev domain. Project was originally documented via a full handoff document (then task-driven maintenance Tasks 1–3, README update), followed by a full code+deployment audit and remediation plus the zero-sudo runtime redesign, both DEPLOYED (December 2026 sessions). Dev environment is native Ubuntu; the repo is fully LF-normalized, so CRLF issues are resolved.
+
+## Session Close-Out (2026-12-11) — READ THIS FIRST
+
+Everything below is historical record. Quick orientation for the new session:
+
+**Live production state (verified at session close):**
+- Gateway v1.0.3 (audited code) running as PID-family under systemd, deployed via the zero-sudo kill -TERM pipeline
+- One child app: status (port 8081), both domains HTTP/2 200, HTTP→HTTPS redirect working
+- No sudo for leeforest anywhere; journalctl readable via systemd-journal group; console (Spark Hosting) is the only root path
+- Remotes: `origin` = GitHub mirror, `vps` = bare repo (push-to-deploy, main only). Both main and dev are pushed to both remotes and in sync at c531164.
+
+**How to bootstrap the new session:** read this file top to bottom. The "Remaining Work" section is the task list; "Conventions" is the rulebook.
+
+**Do immediately in the new session (sanity checks):**
+- `git status` (should be clean on dev), `git log --oneline -3` (expect c531164 on top)
+- `ssh leeforestvps 'systemctl status leeforest --no-pager | head -5'` (gateway active)
+- Confirm the pre-session workflow still holds: dev work → `make test` → commit on dev → merge to main at milestones → `git push vps main` (deploy) + `git push origin main` (mirror)
 
 ## Branch / Remote Model (decided December 2026)
 
@@ -28,7 +46,7 @@ The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling 
 - Task 3: config validation on load+reload (required fields, empty/unique hostnames+paths, port range 1–65535)
 - README update; docs moved to docs/; VERSION + session-handoff.md created (commit a86d480)
 
-### Full Code & Deployment Audit + Remediation (this session) ✅
+### Full Code & Deployment Audit + Remediation + Zero-Sudo Redesign (December 2026 sessions) ✅
 
 **Audit findings fixed in code (commit edb9b76):**
 - Listener errors now watched in the signal loop via `select`; gateway exits non-zero on listener death so systemd Restart=always recovers it (previously errors were silently buffered forever)
@@ -53,10 +71,11 @@ The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling 
 - (b) Stale worktree files may be cleaned via exclusion-list `git clean` (planned post-receive hook update)
 - (c) Fully user-space runtime: remove ALL sudo for leeforest; deploys = kill -TERM + systemd Restart=always; logs via systemd-journal group; root = console-only for provisioning. Brief deploy downtime accepted (dev server). No SIGUSR2 self-upgrade needed.
 
-**Known state (updated end of session 2026-12-11):**
+**Known state (final at session close, 2026-12-11):**
 - R1/reroot EXECUTED AND VERIFIED on the VPS: sudoers.d deleted, leeforest lines commented out in /etc/sudoers, `deluser leeforest sudo`, `usermod -aG systemd-journal`, post-receive hook updated to kill -TERM. All five validations passed (`sudo -n -l` fails; journalctl works; gateway healthy; reload script OK).
 - Audited gateway v1.0.3 DEPLOYED via the new zero-sudo hook (00:01 UTC 2026-12-11): graceful shutdown → systemd revival in ~6s → single status child → both domains 200, HTTP→HTTPS redirect working. Fast-forward merge dev→main, no conflicts.
-- GitHub mirror refreshed (main d955825→72930fc); dev branch now also backed up on the VPS bare repo (`git push vps dev`).
+- Handoff updates committed and merged to main (c531164); BOTH main and dev pushed to BOTH remotes (GitHub mirror + VPS bare repo). Everything in sync; local repo clean on dev.
+- Session-close infra note: local ~/.ssh/config gained ServerAliveInterval 30 / ServerAliveCountMax 6 for leeforestvps (fixes NAT idle drops); tmux installed on VPS for survivable sessions (backup of ssh config at ~/.ssh/config.bak-keepalive).
 - Learning: group changes (usermod/deluser) only apply at NEW login sessions; a resumed tmux shell keeps old credentials. Always kill pre-change tmux servers before validating.
 - VPS strays still to clean (low priority): stale `/opt/leeforest/scripts/reload-gateway.sh` (pre-fix copy, echoes a sudo hint), `config.json.bak`, root-owned `config.json.backup-20260821-*`.
 
