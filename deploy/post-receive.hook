@@ -1,0 +1,54 @@
+#!/bin/bash
+#
+# Gateway deploy hook: build on push to main, signal gateway to exit,
+# let systemd Restart=always revive it with the new binary.
+#
+# Serialization: flock on a lock file so concurrent pushes queue instead
+# of interleaving checkouts/builds (each build takes ~10-30s).
+# Stale-file cleanup: plain "git clean -fd" removes files deleted from
+# the repo but NEVER touches ignored files. The protection list for
+# live/unmanaged files (config.json, certs/, apps/, $HOME dotfiles,
+# VPS-only www/ sites, ...) lives in $GIT_DIR/info/exclude so it can be
+# reviewed and extended without editing this hook.
+
+set -u
+
+TARGET="/opt/leeforest"
+GIT_DIR="/opt/git/leeforest.git"
+
+exec 9>"$GIT_DIR/.deploy.lock"
+flock 9
+
+while read oldrev newrev ref; do
+    branch=$(echo "$ref" | sed 's|refs/heads/||')
+    if [ "$branch" = "main" ]; then
+        echo "Deploying main branch..."
+
+        git --work-tree="$TARGET" --git-dir="$GIT_DIR" checkout -f main
+
+        # Remove files deleted from the repo. Respects .gitignore and
+        # info/exclude, so live files survive (see header comment).
+        git --work-tree="$TARGET" --git-dir="$GIT_DIR" clean -fd
+
+        # Build the Go binary
+        cd "$TARGET" || exit 1
+        echo "Building binary..."
+        if ! go build -o leeforest ./cmd/gateway; then
+            echo "Build failed! Aborting deployment."
+            exit 1
+        fi
+        echo "Build successful."
+
+        # Signal the gateway to exit; systemd Restart=always brings
+        # it back with the new binary. No sudo needed - the hook and
+        # the gateway run as the same user.
+        if [ -f "$TARGET/leeforest.pid" ]; then
+            kill -TERM "$(cat "$TARGET/leeforest.pid")" \
+                && echo "Gateway signaled to restart." \
+                || echo "WARNING: gateway PID found but kill failed - may need console systemctl start."
+        else
+            echo "WARNING: no PID file - gateway not running. Binary updated; use console: systemctl start leeforest"
+        fi
+        echo "Deployment complete."
+    fi
+done

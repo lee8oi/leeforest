@@ -93,14 +93,18 @@ The insight: the hook doesn't need to restart the service — only to make the g
 
 **Known accepted limitation:** if the gateway is already DOWN when a push happens, the hook replaces the binary but nothing restarts it — needs console `systemctl start`. Documented in gateway-operations.md.
 
-### R5: Post-receive hook update — partially done (2026-12-11)
-- kill -TERM restart line: INSTALLED on VPS ✅
-- Still to install when convenient: flock serialization + exclusion-list `git clean`. The full hook content is documented in docs/gateway-operations.md.
+### R5: Post-receive hook update — ✅ DONE (verified 2026-12-11)
+- kill -TERM restart line, flock serialization, and stale-file cleanup all INSTALLED and verified on the VPS.
+- Full hook now tracked in the repo at `deploy/post-receive.hook`; live copy at `/opt/git/leeforest.git/hooks/post-receive` (old hook backed up alongside as `post-receive.bak-pre-flock`).
+- Design change vs. the original plan: the exclusion-list `git clean -e` approach was ABANDONED after a dry run on the VPS showed it would delete `.ssh/`, `.cache/`, home dotfiles, and the VPS-only sites under `www/` (relixa, scaffold, spacemonopoly) — the worktree root is the leeforest user's `$HOME`, and `-e` flags don't protect future dotfiles. Instead the hook runs plain `git clean -fd` and the protection list lives in `/opt/git/leeforest.git/info/exclude` (git clean never removes ignored files). Anchored patterns (`/.*`, `/config.json*`, …) protect root-level live files without ignoring anything deeper. Dry-run verified: zero deletions.
+- The new hook also guards the restart step: warns (instead of failing) when the PID file is missing or the kill fails, pointing at console `systemctl start`.
+- Stale `/opt/leeforest/scripts/reload-gateway.sh` synced from the repo copy (`deploy/reload-gateway.sh`) — no more sudo hint. (VPS-side stray resolved; repo copy was already correct.)
+- Docs updated: `docs/gateway-operations.md` documents the new hook, the info/exclude protection list, and the rationale.
 
 ### R6-deploy: Service file deploy + VPS cleanup (console/root needed — do at console or via provider)
 - NOTE: since sudo removal, service file changes need the hosting console. Plan the session in advance: SCP the file to the VPS first (user-space), then use console root to move it into place, daemon-reload, restart.
 - Deploy hardened `deploy/leeforest.service` (already on main, in the VPS worktree via checkout), `daemon-reload`, restart, verify gateway + child apps still work under SystemCallFilter (watch for Go runtime/ptrace issues; loosen filter if needed)
-- Remove VPS strays: `config.json.bak`, root-owned `config.json.backup-20260821-*`, stale `/opt/leeforest/scripts/reload-gateway.sh` — sync the repo copy (`deploy/reload-gateway.sh`, no sudo hint) over it first
+- Remove remaining VPS strays: `config.json.bak`, root-owned `config.json.backup-20260821-*` (note: both are now PROTECTED from deploy clean via info/exclude `/config.json*`, so they persist until manually removed with console root)
 - Consider aligning leeforest user shell (/bin/bash vs /bin/false; bash needed for interactive SSH admin, so probably keep bash and accept it)
 
 ### Task 4: Automated Backups (still open)
@@ -172,6 +176,6 @@ Validation checks: required fields, empty/unique hostnames, port range, empty/un
 1. ~~R1/reroot~~ ✅ done & verified (2026-12-11)
 2. ~~Merge dev → main, deploy audited gateway~~ ✅ done — new zero-sudo deploy pipeline proven end-to-end
 3. ~~GitHub mirror refresh~~ ✅ done (main pushed to origin; dev backed up on VPS bare repo)
-4. R5 remainder: install full post-receive hook (flock + exclusion git clean) on the VPS
+4. ~~R5: full post-receive hook~~ ✅ done & verified (2026-12-11) — flock + clean via info/exclude protection list; reload script synced
 5. R6-deploy: hardened service file via console (SystemCallFilter verification), VPS strays cleanup
 6. Plan Task 4 (automated backups)

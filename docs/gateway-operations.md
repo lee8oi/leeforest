@@ -105,49 +105,96 @@ Push to main triggers the post-receive hook:
 
     git push vps main
 
-The hook locks, checks out code, cleans stale tracked files, builds the
-binary, and restarts the service.
+The hook serializes with `flock`, checks out code, cleans stale
+tracked files, builds the binary, and signals the gateway to exit.
 
-**Post-receive hook** (at `/opt/git/leeforest.git/hooks/post-receive`):
+**Design note on the clean step:** the worktree root doubles as the
+leeforest user's `$HOME`, so an exclusion-flag clean (`-e`) proved
+dangerous — a dry run showed it would delete `.ssh/`, `.cache/`,
+`.bashrc`, and VPS-only sites under `www/`. Instead the hook runs plain
+`git clean -fd`, which never removes ignored files, and the protection
+list for live/unmanaged files lives in the bare repo's `info/exclude`.
+That file is the single reviewable contract; extend it whenever a new
+live file or VPS-only directory appears at the worktree root.
+
+**Post-receive hook** (repo copy at `deploy/post-receive.hook`, live at
+`/opt/git/leeforest.git/hooks/post-receive`):
 
     #!/bin/bash
+    #
+    # Gateway deploy hook: build on push to main, signal gateway to exit,
+    # let systemd Restart=always revive it with the new binary.
+    #
+    # Serialization: flock on a lock file so concurrent pushes queue instead
+    # of interleaving checkouts/builds (each build takes ~10-30s).
+    # Stale-file cleanup: plain "git clean -fd" removes files deleted from
+    # the repo but NEVER touches ignored files. The protection list for
+    # live/unmanaged files (config.json, certs/, apps/, $HOME dotfiles,
+    # VPS-only www/ sites, ...) lives in $GIT_DIR/info/exclude so it can be
+    # reviewed and extended without editing this hook.
+
+    set -u
+
     TARGET="/opt/leeforest"
     GIT_DIR="/opt/git/leeforest.git"
 
-    # Serialize concurrent pushes
-    exec 9>/opt/git/leeforest.git/.deploy.lock
+    exec 9>"$GIT_DIR/.deploy.lock"
     flock 9
 
     while read oldrev newrev ref; do
         branch=$(echo "$ref" | sed 's|refs/heads/||')
         if [ "$branch" = "main" ]; then
             echo "Deploying main branch..."
+
             git --work-tree="$TARGET" --git-dir="$GIT_DIR" checkout -f main
 
-            # Remove files deleted from the repo (never touches live
-            # files: config.json, certs/, pid, apps/, built binary).
-            git --work-tree="$TARGET" --git-dir="$GIT_DIR" clean -fd \
-                -e config.json -e config.json.bak -e leeforest.pid \
-                -e leeforest -e certs/ -e apps/ -e scripts/ -e www-cdn/
+            # Remove files deleted from the repo. Respects .gitignore and
+            # info/exclude, so live files survive (see header comment).
+            git --work-tree="$TARGET" --git-dir="$GIT_DIR" clean -fd
 
             # Build the Go binary
-            cd "$TARGET"
+            cd "$TARGET" || exit 1
             echo "Building binary..."
-            go build -o leeforest ./cmd/gateway
-            if [ $? -ne 0 ]; then
+            if ! go build -o leeforest ./cmd/gateway; then
                 echo "Build failed! Aborting deployment."
                 exit 1
             fi
             echo "Build successful."
 
             # Signal the gateway to exit; systemd Restart=always brings
-            # it back with the new binary. No sudo needed — the hook and
+            # it back with the new binary. No sudo needed - the hook and
             # the gateway run as the same user.
-            echo "Signaling gateway to restart..."
-            kill -TERM "$(cat "$TARGET/leeforest.pid")"
+            if [ -f "$TARGET/leeforest.pid" ]; then
+                kill -TERM "$(cat "$TARGET/leeforest.pid")" \
+                    && echo "Gateway signaled to restart." \
+                    || echo "WARNING: gateway PID found but kill failed - may need console systemctl start."
+            else
+                echo "WARNING: no PID file - gateway not running. Binary updated; use console: systemctl start leeforest"
+            fi
             echo "Deployment complete."
         fi
     done
+
+**Protection list** (`/opt/git/leeforest.git/info/exclude` on the VPS):
+
+    # Live/VPS-only files protected from git clean -fd in the deploy hook.
+    # git clean never removes ignored files, so this list is the contract.
+    # Review whenever new live files appear at the worktree root.
+    /.*
+    /leeforest
+    /leeforest.pid
+    /config.json*
+    /certs/
+    /apps/
+    /scripts/
+    /go/
+    /www-cdn/
+    /www/relixa/
+    /www/scaffold/
+    /www/spacemonopoly/
+
+Leading-slash patterns anchor to the worktree root, so `/.*` protects
+home dotfiles without ignoring anything deeper in the tree.
 
 **Key difference from child app hooks:** Gateway uses `systemctl restart` (full process restart) because the gateway binary itself changes. Child app hooks use SIGHUP (hot reload) because only config/routes change.
 
