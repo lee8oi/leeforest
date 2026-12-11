@@ -53,41 +53,35 @@ The Leeforest Gateway is a custom Go gateway server on a Debian 12 VPS handling 
 - (b) Stale worktree files may be cleaned via exclusion-list `git clean` (planned post-receive hook update)
 - (c) Fully user-space runtime: remove ALL sudo for leeforest; deploys = kill -TERM + systemd Restart=always; logs via systemd-journal group; root = console-only for provisioning. Brief deploy downtime accepted (dev server). No SIGUSR2 self-upgrade needed.
 
-**Known state:**
-- All work committed on `dev` (5 commits ahead of main). NOT pushed anywhere yet.
-- VPS still running pre-audit binary (since Oct 31); VPS config.json / certs / PID unaffected by any of this.
-- VPS still has OLD sudoers (broad catch-all + duplicated scoped rules) and the OLD hook (uses sudo systemctl restart). Teardown sequence in R1 below.
+**Known state (updated end of session 2026-12-11):**
+- R1/reroot EXECUTED AND VERIFIED on the VPS: sudoers.d deleted, leeforest lines commented out in /etc/sudoers, `deluser leeforest sudo`, `usermod -aG systemd-journal`, post-receive hook updated to kill -TERM. All five validations passed (`sudo -n -l` fails; journalctl works; gateway healthy; reload script OK).
+- Audited gateway v1.0.3 DEPLOYED via the new zero-sudo hook (00:01 UTC 2026-12-11): graceful shutdown → systemd revival in ~6s → single status child → both domains 200, HTTP→HTTPS redirect working. Fast-forward merge dev→main, no conflicts.
+- GitHub mirror refreshed (main d955825→72930fc); dev branch now also backed up on the VPS bare repo (`git push vps dev`).
+- Learning: group changes (usermod/deluser) only apply at NEW login sessions; a resumed tmux shell keeps old credentials. Always kill pre-change tmux servers before validating.
+- VPS strays still to clean (low priority): stale `/opt/leeforest/scripts/reload-gateway.sh` (pre-fix copy, echoes a sudo hint), `config.json.bak`, root-owned `config.json.backup-20260821-*`.
 
 ## Remaining Work (in suggested order)
 
-### R1/reroot: Remove ALL sudo from leeforest (user-space runtime redesign)
+### R1/reroot: Remove ALL sudo from leeforest — ✅ DONE (verified 2026-12-11)
 
-**Decision (this session):** runtime is fully user-space; brief deploy downtime is acceptable (dev server, no meaningful traffic). No SIGUSR2/self-upgrade needed.
+**Decision:** runtime is fully user-space; brief deploy downtime is acceptable (dev server, no meaningful traffic). No SIGUSR2/self-upgrade needed.
 
 The insight: the hook doesn't need to restart the service — only to make the gateway *exit*. Same user → `kill -TERM` is plain IPC. systemd `Restart=always` does the actual restart.
 
-**VPS teardown order (interactive, console as break-glass):**
-1. `sudo usermod -aG systemd-journal leeforest` — FIRST, so log reading survives
-2. `sudo rm /etc/sudoers.d/leeforest` — all NOPASSWD rules obsolete
-3. `sudo deluser leeforest sudo` — drops the catch-all (verify source first: `id`, `sudo grep -n leeforest /etc/sudoers /etc/sudoers.d/*`)
-4. Update the post-receive hook's final line from `sudo /usr/bin/systemctl restart leeforest` to `kill -TERM "$(cat "$TARGET/leeforest.pid")"`
+**Executed:** journal group added → sudoers.d deleted → leeforest lines commented in /etc/sudoers (two lines, 48-49) → `deluser leeforest sudo` → hook updated to kill -TERM. All five validations passed; first deploy through new hook succeeded.
 
-**Post-teardown validation (new SSH session):**
-- `journalctl -u leeforest -n 50 --no-pager` works (group membership took effect)
-- `sudo -n -l` shows nothing
-- End-to-end deploy test: trivial push to main → hook builds, kill -TERM, gateway exits (children get SIGTERM + 5s grace), systemd revives it in ~5s → `curl -sI https://leeforest.dev` OK, status child respawned
-- `reload-gateway.sh` still works (never needed sudo)
+**Note for future sessions:** the executed teardown differed from the original plan in one detail — the scoped NOPASSWD rules also lived as lines 48-49 in /etc/sudoers itself (which is why `sudo -l` showed them twice). They were commented out via visudo rather than deleted; can be purged cosmetically later.
 
 **Known accepted limitation:** if the gateway is already DOWN when a push happens, the hook replaces the binary but nothing restarts it — needs console `systemctl start`. Documented in gateway-operations.md.
 
-All repo files are already updated to match this design (commit pending below).
+### R5: Post-receive hook update — partially done (2026-12-11)
+- kill -TERM restart line: INSTALLED on VPS ✅
+- Still to install when convenient: flock serialization + exclusion-list `git clean`. The full hook content is documented in docs/gateway-operations.md.
 
-### R5: Post-receive hook update (deploy to VPS when merging to main)
-- The hook content in docs now includes: flock serialization, exclusion-list `git clean`, kill -TERM restart. Install the new hook on the VPS manually when deploying.
-
-### R6-deploy: Service file deploy + VPS cleanup (with first main merge)
-- SCP hardened `deploy/leeforest.service` to VPS, `daemon-reload`, restart, verify gateway + child apps still work under SystemCallFilter (watch for Go runtime/ptrace issues; loosen filter if needed)
-- Remove VPS strays: `config.json.bak`, `config.json.backup-20260821-*` (root-owned), after capturing them in backups
+### R6-deploy: Service file deploy + VPS cleanup (console/root needed — do at console or via provider)
+- NOTE: since sudo removal, service file changes need the hosting console. Plan the session in advance: SCP the file to the VPS first (user-space), then use console root to move it into place, daemon-reload, restart.
+- Deploy hardened `deploy/leeforest.service` (already on main, in the VPS worktree via checkout), `daemon-reload`, restart, verify gateway + child apps still work under SystemCallFilter (watch for Go runtime/ptrace issues; loosen filter if needed)
+- Remove VPS strays: `config.json.bak`, root-owned `config.json.backup-20260821-*`, stale `/opt/leeforest/scripts/reload-gateway.sh` — sync the repo copy (`deploy/reload-gateway.sh`, no sudo hint) over it first
 - Consider aligning leeforest user shell (/bin/bash vs /bin/false; bash needed for interactive SSH admin, so probably keep bash and accept it)
 
 ### Task 4: Automated Backups (still open)
@@ -156,8 +150,9 @@ Validation checks: required fields, empty/unique hostnames, port range, empty/un
 - session-handoff.md is the single handoff file and IS tracked in git
 
 ## Suggested Next Steps
-1. R1/reroot: sudoers teardown on VPS per the sequence above (interactive; keep one session open; console as break-glass)
-2. Merge dev → main, push `git push vps main` (deploys audited gateway via the NEW kill -TERM mechanism — this validates both at once) — watch journalctl for clean start, then verify https://leeforest.dev and https://status.leeforest.dev
-3. Deploy hardened service file (R6-deploy) + post-receive hook update (R5) on the VPS
-4. Push `git push origin main` to refresh the GitHub mirror
-5. Plan Task 4 (automated backups)
+1. ~~R1/reroot~~ ✅ done & verified (2026-12-11)
+2. ~~Merge dev → main, deploy audited gateway~~ ✅ done — new zero-sudo deploy pipeline proven end-to-end
+3. ~~GitHub mirror refresh~~ ✅ done (main pushed to origin; dev backed up on VPS bare repo)
+4. R5 remainder: install full post-receive hook (flock + exclusion git clean) on the VPS
+5. R6-deploy: hardened service file via console (SystemCallFilter verification), VPS strays cleanup
+6. Plan Task 4 (automated backups)
